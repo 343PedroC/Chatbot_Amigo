@@ -1,0 +1,26 @@
+# Entornos y cachés de Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Secretos y configuración local
+.env
+.env.*
+!.env.example
+
+# Datos reales de WhatsApp, datasets y modelos (privacidad y tamaño)
+*.txt
+!requirements*.txt
+!tests/fixtures/**/*.txt
+*.jsonl
+*.gguf
+*.bin
+*.safetensors
+data/
+
+# Sistema operativo
+.DS_Store
+Thumbs.db

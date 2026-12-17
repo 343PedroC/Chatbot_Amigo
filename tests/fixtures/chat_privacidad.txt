@@ -1,0 +1,6 @@
+﻿12/11/2025, 4:15 p. m. - PersonaA: llamame al +34 600 123 456 o mira https://ejemplo.local/ruta?x=1
+12/11/2025, 4:16 p. m. - PersonaB: vale, te paso mi correo prueba.ficticia@correo.example y la web www.sitio-ficticio.es
+12/11/2025, 4:17 p. m. - PersonaA: y otro numero 612-345-678 por si acaso
+12/11/2025, 4:18 p. m. - PersonaB: Claro. Hoy quedamos con Carlos en Sevilla, luego vamos a IBM y OK
+12/11/2025, 4:19 p. m. - PersonaA: ¿En serio? Mañana voy también
+12/11/2025, 4:20 p. m. - PersonaB: si, Carlos ya aviso, JAJA
