@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime
 import json
 from pathlib import Path
 import re
 from typing import Any
+import unicodedata
 
 # Cabecera de WhatsApp tolerante a 12h/24h, variantes a.m./p.m./AM/PM, año 2/4 digitos y marcas Unicode.
 _DATE_TIME_PATTERN = (
@@ -22,21 +24,58 @@ _HEADER_RE = re.compile(
     re.IGNORECASE,
 )
 _AUTHOR_MSG_RE = re.compile(r"^([^:]+):(?:\s(.*)|$)$")
+_SYSTEM_NOTICE_RE = re.compile(
+    r"^(?:"
+    r"(?:cambiaste|cambió|cambiaron)\s+(?:el\s+asunto|la\s+descripción|el\s+ícono|el\s+icono|tu\s+código|el\s+código|la\s+configuración)"
+    r"|se\s+cambió\s+(?:tu\s+código|el\s+código|la\s+descripción|el\s+asunto)"
+    r"|los\s+mensajes(?:\s+y\s+las\s+llamadas)?\s+(?:temporales|están\s+cifrados)"
+    r"|(?:activaste|desactivaste|activó|desactivó)\s+los\s+mensajes\s+temporales"
+    r"|(?:creaste|añadiste|eliminaste|saliste|te\s+uniste)\b"
+    r"|.+?\s+(?:cambió\s+(?:el\s+asunto|la\s+descripción|su\s+número)|activó\s+los\s+mensajes|desactivó\s+los\s+mensajes)"
+    r")",
+    re.IGNORECASE,
+)
 
-_DISCARDED_EXACT = {
-    "<Multimedia omitido>",
-    "Se eliminó este mensaje.",
-    "Se eliminó este mensaje",
-    "Eliminaste este mensaje.",
-    "Eliminaste este mensaje",
+_DISCARDED_LOWER = {
+    "<multimedia omitido>",
+    "multimedia omitido",
+    "imagen omitida",
+    "audio omitido",
+    "sticker omitido",
+    "video omitido",
+    "vídeo omitido",
+    "gif omitido",
+    "documento omitido",
+    "tarjeta de contacto omitida",
+    "se eliminó este mensaje.",
+    "se eliminó este mensaje",
+    "eliminaste este mensaje.",
+    "eliminaste este mensaje",
 }
 _EDITED_TAG_RE = re.compile(r"[ \t\r\n]*<Se editó este mensaje>")
+_VCARD_RE = re.compile(r"BEGIN:VCARD\b.*?END:VCARD", re.IGNORECASE | re.DOTALL)
+_ATTACHMENT_LINE_RE = re.compile(
+    r"^\s*[^\r\n]+?\s*\(archivo adjunto\)\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 _URL_RE = re.compile(
     r"(?:https?://|www\.)[^\s<>\"'()\[\]]+?(?=[.,;:!?)\]]*(?:\s|$))",
     re.IGNORECASE,
 )
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
+_DOMAIN_URL_RE = re.compile(
+    r"\b(?:[a-z0-9-]+\.)+(?:com|es|org|net|io|dev|app|me|co|info|edu|gov|tv|gg|ly|be|ai)"
+    r"(?:/[^\s<>\"'()\[\]]*)?(?=[.,;:!?)\]]*(?:\s|$))",
+    re.IGNORECASE,
+)
+_IBAN_RE = re.compile(
+    r"\b[A-Za-z]{2}\d{2}(?:[\s-]?\d{4}){3,7}(?:[\s-]?\d{1,4})?\b"
+)
+_DNI_NIE_RE = re.compile(
+    r"\b(?:\d{8}[-\s]?[A-Za-z]|[XYZxyz][-\s]?\d{7}[-\s]?[A-Za-z])\b"
+)
+_HANDLE_RE = re.compile(r"(?:^|(?<=\s))@[A-Za-z0-9_.]{2,}\b")
 _PHONE_CANDIDATE_RE = re.compile(
     r"(?<!\w)(?:\+\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?){2,4}\d{2,4}(?!\w)"
 )
@@ -44,6 +83,41 @@ _PHONE_CANDIDATE_RE = re.compile(
 _PLACEHOLDER_MASK_RE = re.compile(r"\[[A-Z0-9_]+\]")
 _WORD_RE = re.compile(r"\b([^\W\d_]+)\b", re.UNICODE)
 _LAUGHTER_RE = re.compile(r"\b(?:(?:ja|je|ji|jo|js){2,}j?|(?:ha){2,}h?|xd+)\b", re.IGNORECASE)
+_PERSON_CUE_RE = re.compile(
+    r"(?:^|[\s\"'¿¡([«])(?:con|para|pa|hacia|entre|a|de|soy|llama\s+a|dile\s+a|aviso\s+a|avisa\s+a|vi\s+a)\s+$",
+    re.IGNORECASE,
+)
+_COMMON_SPANISH_WORDS = frozenset(
+    {
+        "que", "como", "para", "pero", "porque", "cuando", "donde", "quien", "cual", "este", "esta",
+        "esto", "estos", "estas", "ese", "esa", "eso", "esos", "esas", "aquel", "aquella", "algo",
+        "nada", "todo", "toda", "todos", "todas", "mucho", "mucha", "muchos", "poco", "poca",
+        "muy", "mas", "menos", "bien", "mal", "aqui", "alli", "alla", "luego", "ahora", "antes",
+        "despues", "siempre", "nunca", "todavia", "aun", "ayer", "hoy", "manana", "tarde", "noche",
+        "dia", "dias", "semana", "mes", "ano", "anos", "hora", "horas", "vez", "veces", "cosa",
+        "cosas", "casa", "calle", "trabajo", "curro", "clase", "clases", "coche", "metro", "bus",
+        "cafe", "agua", "comida", "cena", "cenar", "comer", "dormir", "salir", "venir", "volver",
+        "estar", "estoy", "estas", "esta", "estamos", "estan", "tener", "tengo", "tienes", "tiene",
+        "hacer", "hago", "haces", "hace", "hacerlo", "decir", "digo", "dices", "dice", "dije",
+        "dile", "aviso", "avisa", "poner", "puedo", "puede", "puedes", "quiero", "quieres", "quiere",
+        "creo", "crees", "sabes", "sabe", "sabia", "vamos", "vais", "van", "voy", "vas", "fui",
+        "fue", "vino", "vienes", "viene", "venir", "visto", "ver", "veo", "ves", "mira", "mirar",
+        "hola", "buenas", "buenos", "vale", "claro", "bueno", "pues", "entonces", "tambien",
+        "tampoco", "igual", "quizas", "igual", "seguro", "verdad", "enserio", "serio", "tranqui",
+        "luego", "rato", "pronto", "solo", "sola", "juntos", "gente", "persona", "amigo", "amiga",
+        "amigos", "familia", "madre", "padre", "hermano", "hermana", "primo", "prima", "jajaja",
+        "jaja", "jeje", "jiji", "haha", "xd", "por", "con", "sin", "sobre", "tras", "entre",
+        "desde", "hasta", "hacia", "del", "los", "las", "una", "uno", "unos", "unas", "nos", "vos",
+        "ellos", "ellas", "usted", "mio", "mia", "tuyo", "tuya", "suyo", "suya", "nuestro", "otra",
+        "otro", "otros", "otras", "mismo", "misma", "cada", "cualquier", "algun", "alguno", "alguna",
+        "ningun", "ninguno", "ninguna", "nadie", "alguien", "tan", "tanto", "tanta", "super", "mega",
+        "peli", "serie", "partido", "examen", "fiesta", "plan", "planes", "finde", "viernes",
+        "sabado", "domingo", "lunes", "martes", "miercoles", "jueves", "joder", "ostia", "hostia",
+        "tio", "tia", "bro", "ey", "oye", "esa", "ese", "asi", "ahi", "alli",
+    }
+)
+DEFAULT_TURN_GAP_MINUTES = 180.0
+DEFAULT_PAIR_GAP_MINUTES = 360.0
 
 
 @dataclass
@@ -62,6 +136,46 @@ class Turn:
     author: str
     text: str
     message_count: int = 1
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+
+
+def _parse_whatsapp_timestamp(raw_ts: str) -> datetime | None:
+    """Parsea la fecha y hora de una cabecera de WhatsApp a datetime si es reconocible."""
+    cleaned = (
+        raw_ts.replace("\u202f", " ")
+        .replace("\xa0", " ")
+        .replace("\u200e", "")
+        .replace("\u200f", "")
+        .strip()
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned.replace(",", " "))
+    match = re.match(
+        r"^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*([ap])\.?\s*m\.?)?$",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if not match:
+        return None
+    day, month, year_raw, hour_raw, minute_raw, second_raw, meridiem = match.groups()
+    year = int(year_raw)
+    if len(year_raw) == 2:
+        year += 2000
+    hour = int(hour_raw)
+    if meridiem:
+        meridiem_lower = meridiem.lower()
+        if meridiem_lower == "p" and hour < 12:
+            hour += 12
+        elif meridiem_lower == "a" and hour == 12:
+            hour = 0
+    second = int(second_raw or 0)
+    try:
+        return datetime(year, int(month), int(day), hour, int(minute_raw), second)
+    except ValueError:
+        try:
+            return datetime(year, int(day), int(month), hour, int(minute_raw), second)
+        except ValueError:
+            return None
 
 
 def parse_whatsapp_chat(raw_text: str) -> list[RawMessage]:
@@ -75,7 +189,7 @@ def parse_whatsapp_chat(raw_text: str) -> list[RawMessage]:
                 timestamp, payload = header_match.group(1), header_match.group(2)
             else:
                 timestamp, payload = header_match.group(3), header_match.group(4)
-            author_match = _AUTHOR_MSG_RE.match(payload)
+            author_match = None if _SYSTEM_NOTICE_RE.match(payload.strip()) else _AUTHOR_MSG_RE.match(payload)
             if author_match:
                 author, text = author_match.group(1), author_match.group(2) or ""
                 messages.append(RawMessage(timestamp=timestamp, author=author.strip(), text=text))
@@ -88,26 +202,48 @@ def parse_whatsapp_chat(raw_text: str) -> list[RawMessage]:
 
 
 def clean_message_text(text: str) -> str | None:
-    """Elimina multimedia/mensajes borrados y limpia la etiqueta de edicion conservando el texto."""
+    """Elimina multimedia/mensajes borrados/adjuntos/vCards y limpia la etiqueta de edicion."""
     normalized = text.replace("\u200e", "").replace("\u200f", "")
     normalized = _EDITED_TAG_RE.sub("", normalized)
+    has_stripped_block = bool(_VCARD_RE.search(normalized) or _ATTACHMENT_LINE_RE.search(normalized))
+    normalized = _VCARD_RE.sub("", normalized)
+    normalized = _ATTACHMENT_LINE_RE.sub("", normalized)
 
-    if normalized.strip() in _DISCARDED_EXACT or not normalized.strip():
+    stripped = normalized.strip()
+    if not stripped or stripped.lower() in _DISCARDED_LOWER:
         return None
-    return normalized
+    return stripped if has_stripped_block else normalized
 
 
-def merge_consecutive_turns(messages: list[RawMessage]) -> list[Turn]:
-    """Agrupa mensajes consecutivos del mismo autor en un unico turno unido por saltos de linea."""
+def merge_consecutive_turns(
+    messages: list[RawMessage],
+    max_gap_minutes: float = DEFAULT_TURN_GAP_MINUTES,
+) -> list[Turn]:
+    """Agrupa mensajes consecutivos del mismo autor salvo si media un hueco temporal largo."""
     turns: list[Turn] = []
     for msg in messages:
         if msg.author is None:
             continue
-        if turns and turns[-1].author == msg.author:
+        msg_dt = _parse_whatsapp_timestamp(msg.timestamp)
+        within_gap = True
+        if turns and turns[-1].ended_at is not None and msg_dt is not None and max_gap_minutes > 0:
+            within_gap = (msg_dt - turns[-1].ended_at).total_seconds() <= max_gap_minutes * 60.0
+
+        if turns and turns[-1].author == msg.author and within_gap:
             turns[-1].text = f"{turns[-1].text}\n{msg.text}"
             turns[-1].message_count += 1
+            if msg_dt is not None:
+                turns[-1].ended_at = msg_dt
         else:
-            turns.append(Turn(author=msg.author, text=msg.text, message_count=1))
+            turns.append(
+                Turn(
+                    author=msg.author,
+                    text=msg.text,
+                    message_count=1,
+                    started_at=msg_dt,
+                    ended_at=msg_dt,
+                )
+            )
     return turns
 
 
@@ -117,49 +253,114 @@ def _replace_phone_if_valid(match: re.Match[str]) -> str:
     return "[TEL]" if digit_count >= 7 else candidate
 
 
+def _fold_text_with_spans(text: str) -> tuple[str, list[tuple[int, int]]]:
+    """Pliega texto a minusculas sin tildes conservando los spans originales por caracter."""
+    folded_chars: list[str] = []
+    spans: list[tuple[int, int]] = []
+    for idx, ch in enumerate(text):
+        decomposed = unicodedata.normalize("NFD", ch)
+        base_chars = [c.lower() for c in decomposed if unicodedata.category(c) != "Mn"]
+        if not base_chars:
+            if spans:
+                prev_start, _ = spans[-1]
+                spans[-1] = (prev_start, idx + 1)
+            continue
+        for base in base_chars:
+            folded_chars.append(base)
+            spans.append((idx, idx + 1))
+    return "".join(folded_chars), spans
+
+
+def _fold_simple(text: str) -> str:
+    return "".join(
+        ch.lower()
+        for ch in unicodedata.normalize("NFD", text)
+        if unicodedata.category(ch) != "Mn"
+    )
+
+
 def redact_pii(text: str, redact_map: dict[str, str] | None = None) -> str:
-    """Redacta URLs, correos, telefonos y reemplazos aprobados por el usuario."""
+    """Redacta URLs, correos, DNI/NIE, IBAN, @usuarios, telefonos y entidades aprobadas."""
     result = _URL_RE.sub("[URL]", text)
     result = _EMAIL_RE.sub("[EMAIL]", result)
+    result = _DOMAIN_URL_RE.sub("[URL]", result)
+    result = _IBAN_RE.sub("[IBAN]", result)
+    result = _DNI_NIE_RE.sub("[DNI]", result)
+    result = _HANDLE_RE.sub("[USUARIO]", result)
     result = _PHONE_CANDIDATE_RE.sub(_replace_phone_if_valid, result)
 
     if redact_map:
-        for term in sorted(redact_map, key=len, reverse=True):
-            replacement = redact_map[term]
-            pattern = re.compile(rf"(?<!\w){re.escape(term)}(?!\w)")
-            result = pattern.sub(replacement, result)
+        folded_lookup: dict[str, str] = {}
+        for term, replacement in redact_map.items():
+            folded_term = _fold_simple(term).strip()
+            if folded_term and folded_term not in folded_lookup:
+                folded_lookup[folded_term] = replacement
+
+        if folded_lookup:
+            folded_text, spans = _fold_text_with_spans(result)
+            ordered_terms = sorted(folded_lookup, key=len, reverse=True)
+            combined_re = re.compile(
+                rf"(?<!\w)(?:{'|'.join(re.escape(t) for t in ordered_terms)})(?!\w)"
+            )
+            pieces: list[str] = []
+            last_orig_idx = 0
+            for match in combined_re.finditer(folded_text):
+                orig_start = spans[match.start()][0]
+                orig_end = spans[match.end() - 1][1]
+                pieces.append(result[last_orig_idx:orig_start])
+                pieces.append(folded_lookup[match.group(0)])
+                last_orig_idx = orig_end
+            pieces.append(result[last_orig_idx:])
+            result = "".join(pieces)
 
     return result
 
 
 def detect_internal_capitalized_entities(turns: list[Turn]) -> dict[str, list[dict[str, Any]]]:
-    """Detecta palabras con mayuscula inicial en mitad de frase para revision humana."""
+    """Detecta posibles entidades (mayusculas internas y candidatos en minuscula) para revision humana."""
     counts: Counter[str] = Counter()
     contexts: dict[str, list[str]] = {}
+
+    lower_counts: Counter[str] = Counter()
+    lower_cues: Counter[str] = Counter()
+    lower_contexts: dict[str, list[str]] = {}
 
     for turn in turns:
         for line in turn.text.splitlines():
             masked_line = _PLACEHOLDER_MASK_RE.sub(lambda m: "_" * len(m.group(0)), line)
+            snippet = line.strip()
             for match in _WORD_RE.finditer(masked_line):
                 word = match.group(1)
-                if not word[0].isupper():
-                    continue
+                prefix_raw = masked_line[: match.start()]
+                prefix_stripped = prefix_raw.rstrip(" \t\"'¿¡([«")
 
-                prefix_stripped = masked_line[: match.start()].rstrip(" \t\"'¿¡([«")
-                if not prefix_stripped or prefix_stripped[-1] in ".?!…":
-                    continue
-
-                counts[word] += 1
-                snippet = line.strip()
-                word_contexts = contexts.setdefault(word, [])
-                if snippet not in word_contexts and len(word_contexts) < 5:
-                    word_contexts.append(snippet)
+                if word[0].isupper():
+                    if prefix_stripped and prefix_stripped[-1] not in ".?!…":
+                        counts[word] += 1
+                        word_contexts = contexts.setdefault(word, [])
+                        if snippet not in word_contexts and len(word_contexts) < 5:
+                            word_contexts.append(snippet)
+                elif word.islower() and len(word) >= 3:
+                    folded = _fold_simple(word)
+                    if folded in _COMMON_SPANISH_WORDS:
+                        continue
+                    lower_counts[word] += 1
+                    if _PERSON_CUE_RE.search(prefix_raw):
+                        lower_cues[word] += 1
+                    word_contexts = lower_contexts.setdefault(word, [])
+                    if snippet not in word_contexts and len(word_contexts) < 5:
+                        word_contexts.append(snippet)
 
     entities = [
         {"word": word, "count": count, "contexts": contexts[word]}
         for word, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
     ]
-    return {"entities": entities}
+    lowercase_candidates = [
+        {"word": word, "count": count, "contexts": lower_contexts[word]}
+        for word, count in sorted(lower_counts.items(), key=lambda item: (-item[1], item[0]))
+        if count >= 2 or (lower_cues[word] >= 1 and len(word) >= 4)
+    ]
+    return {"entities": entities, "lowercase_candidates": lowercase_candidates}
 
 
 def _validate_two_person_chat(
@@ -177,25 +378,40 @@ def _validate_two_person_chat(
         )
 
 
-def build_dialogue_pairs(turns: list[Turn], target_author: str) -> list[dict[str, Any]]:
-    """Convierte turnos en pares conversacionales user/assistant descartando extremos sueltos."""
+def build_dialogue_pairs(
+    turns: list[Turn],
+    target_author: str,
+    max_gap_minutes: float = DEFAULT_PAIR_GAP_MINUTES,
+) -> list[dict[str, Any]]:
+    """Convierte turnos en pares conversacionales user/assistant descartando extremos sueltos o desconectados."""
     pairs: list[dict[str, Any]] = []
-    pending_user_text: str | None = None
+    pending_user_turn: Turn | None = None
 
     for turn in turns:
         if turn.author == target_author:
-            if pending_user_text is not None:
-                pairs.append(
-                    {
-                        "messages": [
-                            {"role": "user", "content": pending_user_text},
-                            {"role": "assistant", "content": turn.text},
-                        ]
-                    }
-                )
-                pending_user_text = None
+            if pending_user_turn is not None:
+                within_gap = True
+                if (
+                    pending_user_turn.ended_at is not None
+                    and turn.started_at is not None
+                    and max_gap_minutes > 0
+                ):
+                    within_gap = (
+                        turn.started_at - pending_user_turn.ended_at
+                    ).total_seconds() <= max_gap_minutes * 60.0
+
+                if within_gap:
+                    pairs.append(
+                        {
+                            "messages": [
+                                {"role": "user", "content": pending_user_turn.text},
+                                {"role": "assistant", "content": turn.text},
+                            ]
+                        }
+                    )
+                pending_user_turn = None
         else:
-            pending_user_text = turn.text
+            pending_user_turn = turn
 
     return pairs
 

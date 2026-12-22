@@ -19,6 +19,12 @@ __pycache__/
 *.gguf
 *.bin
 *.safetensors
+*.zip
+*.opus
+*.vcf
+review_entities.json
+style_profile.json
+few_shot.json
 data/
 
 # Sistema operativo

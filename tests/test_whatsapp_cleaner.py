@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 
 from src.whatsapp_cleaner import (
+    RawMessage,
+    Turn,
     build_dialogue_pairs,
     build_style_profile,
     clean_message_text,
@@ -393,4 +395,95 @@ def test_falla_si_carpeta_vacia_inexistente_o_algun_txt_invalido(tmp_path: Path)
     )
     with pytest.raises(ValueError, match="02_grupo.txt"):
         process_whatsapp_export(mixed_dir, "PersonaB", out_dir)
+
+
+def test_redact_pii_es_insensible_a_mayusculas_y_tildes() -> None:
+    """Anonimiza variantes con/sin tildes o distintas mayusculas sin tocar palabras mas largas."""
+    raw = "Vi a ángel, ANGEL y Ángel con jose y JOSÉ, pero Ángeles no vino."
+    redacted = redact_pii(raw, redact_map={"Ángel": "[AMIGO]", "José": "[AMIGO]"})
+    assert redacted == "Vi a [AMIGO], [AMIGO] y [AMIGO] con [AMIGO] y [AMIGO], pero Ángeles no vino."
+
+
+def test_detecta_posibles_nombres_propios_en_minuscula() -> None:
+    """Detecta candidatos probables a nombres propios aunque esten escritos en minuscula."""
+    turns = [
+        Turn("PersonaA", "fui con carlos a cenar y luego vino lucia"),
+        Turn("PersonaB", "dile a carlos que me escriba luego jajaja"),
+        Turn("PersonaA", "vale, ahora aviso a lucia y a carlos en casa"),
+    ]
+    report = detect_internal_capitalized_entities(turns)
+    assert "entities" in report
+    assert "lowercase_candidates" in report
+
+    candidate_words = {item["word"] for item in report["lowercase_candidates"]}
+    assert "carlos" in candidate_words
+    assert "lucia" in candidate_words
+    assert "casa" not in candidate_words
+
+
+def test_redacta_dni_nie_iban_handles_y_dominios_sin_esquema() -> None:
+    """Redacta DNI, NIE, IBAN, @handles y dominios sin esquema ademas de correos y telefonos."""
+    raw = (
+        "Mi DNI es 12345678A, el NIE X1234567B y la cuenta ES91 2100 0418 4502 0005 1332. "
+        "Sigueme en @mi_usuario, mira instagram.com/miperfil o wa.me/34600111222 "
+        "y escribe a alguien@dominio.es."
+    )
+    redacted = redact_pii(raw)
+    assert "12345678A" not in redacted and "[DNI]" in redacted
+    assert "X1234567B" not in redacted
+    assert "ES91 2100" not in redacted and "[IBAN]" in redacted
+    assert "@mi_usuario" not in redacted and "[USUARIO]" in redacted
+    assert "instagram.com/miperfil" not in redacted
+    assert "wa.me/34600111222" not in redacted
+    assert "alguien@dominio.es" not in redacted and "[EMAIL]" in redacted
+
+
+def test_descarta_adjuntos_multimedia_omitidos_y_vcards() -> None:
+    """Descarta multimedia omitido en texto, archivos adjuntos y bloques VCARD."""
+    assert clean_message_text("imagen omitida") is None
+    assert clean_message_text("audio omitido") is None
+    assert clean_message_text("sticker omitido") is None
+    assert clean_message_text("IMG-20251110-WA0001.jpg (archivo adjunto)") is None
+    assert clean_message_text("PTT-20251110-WA0002.opus (archivo adjunto)") is None
+    assert clean_message_text("BEGIN:VCARD\nVERSION:3.0\nFN:Alguien\nTEL:600111222\nEND:VCARD") is None
+    assert clean_message_text("IMG-20251110-WA0001.jpg (archivo adjunto)\nmira esta foto") == "mira esta foto"
+
+
+def test_hueco_temporal_separa_turnos_y_corta_emparejamiento() -> None:
+    """Un hueco temporal largo divide turnos del mismo autor y evita emparejar turnos aislados."""
+    messages = [
+        RawMessage("10/11/2025, 10:00", "PersonaA", "hola"),
+        RawMessage("10/11/2025, 10:01", "PersonaA", "estas?"),
+        RawMessage("10/11/2025, 16:30", "PersonaA", "buenas tardes"),
+        RawMessage("10/11/2025, 16:35", "PersonaB", "hola!"),
+    ]
+    turns = merge_consecutive_turns(messages)
+    assert len(turns) == 3
+    assert turns[0].text == "hola\nestas?"
+    assert turns[1].text == "buenas tardes"
+
+    stale_turns = [
+        RawMessage("10/11/2025, 09:00", "PersonaA", "mensaje de la manana"),
+        RawMessage("10/11/2025, 20:30", "PersonaB", "tema totalmente distinto"),
+    ]
+    merged_stale = merge_consecutive_turns(stale_turns)
+    assert build_dialogue_pairs(merged_stale, target_author="PersonaB") == []
+
+
+def test_avisos_de_sistema_con_dos_puntos_no_cuentan_como_tercer_autor(tmp_path: Path) -> None:
+    """Avisos de sistema de WhatsApp que contienen ':' no deben contarse como tercer participante."""
+    chat = (
+        "10/11/2025, 10:40\u202fp.\u202fm. - Cambiaste el asunto a: Plan del finde\n"
+        "10/11/2025, 10:41\u202fp.\u202fm. - Los mensajes temporales están activados: 24 horas\n"
+        "10/11/2025, 10:42\u202fp.\u202fm. - PersonaA: Hola que tal\n"
+        "10/11/2025, 10:43\u202fp.\u202fm. - PersonaB: Todo bien por aqui\n"
+    )
+    parsed = parse_whatsapp_chat(chat)
+    assert parsed[0].author is None
+    assert parsed[1].author is None
+
+    in_file = tmp_path / "chat.txt"
+    in_file.write_text(chat, encoding="utf-8")
+    outputs = process_whatsapp_export(in_file, target_author="PersonaB", output_dir=tmp_path / "out")
+    assert outputs["dataset"].is_file()
 
