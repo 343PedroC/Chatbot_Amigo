@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>L.I.C.H</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./sse.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand-group">
+        <div class="avatar-badge" aria-hidden="true">L</div>
+        <div class="brand-text">
+          <h1 class="brand-title">L.I.C.H</h1>
+          <div id="status-badge" class="status-badge" data-state="unconfigured">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="status-label">Sin configurar</span>
+            <span id="status-detail" class="status-detail"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button
+          id="refresh-health-btn"
+          class="icon-btn"
+          type="button"
+          title="Comprobar estado del servidor"
+          aria-label="Comprobar estado del servidor"
+        >↻</button>
+        <button
+          id="new-chat-btn"
+          class="text-btn"
+          type="button"
+          title="Iniciar nueva conversación"
+        >Nuevo chat</button>
+        <button
+          id="settings-btn"
+          class="icon-btn"
+          type="button"
+          title="Configurar conexión"
+          aria-label="Configurar conexión"
+        >⚙</button>
+      </div>
+    </header>
+
+    <div id="alert-banner" class="alert-banner" role="status" hidden>
+      <span id="alert-text" class="alert-text"></span>
+      <button id="alert-action-btn" class="alert-action-btn" type="button" hidden></button>
+    </div>
+
+    <main id="chat-messages" class="chat-messages" aria-live="polite" aria-label="Mensajes del chat">
+    </main>
+
+    <div id="typing-indicator" class="typing-indicator" hidden aria-live="polite">
+      <span class="typing-label">L.I.C.H está escribiendo</span>
+      <span class="typing-dots" aria-hidden="true">
+        <span></span><span></span><span></span>
+      </span>
+    </div>
+
+    <footer class="composer-wrap">
+      <form id="chat-form" class="composer" novalidate>
+        <textarea
+          id="message-input"
+          class="message-input"
+          rows="1"
+          maxlength="2000"
+          placeholder="Escribe un mensaje..."
+          aria-label="Escribe un mensaje"
+        ></textarea>
+        <button id="stop-btn" class="action-btn stop-btn" type="button" hidden>Detener</button>
+        <button id="send-btn" class="action-btn send-btn" type="submit">Enviar</button>
+      </form>
+      <div class="composer-meta">
+        <span id="cooldown-text" class="cooldown-text" hidden></span>
+        <span id="char-count" class="char-count">0 / 2000</span>
+      </div>
+    </footer>
+  </div>
+
+  <div id="settings-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="settings-title">Conexión con L.I.C.H</h2>
+        <button id="close-settings-btn" class="icon-btn" type="button" aria-label="Cerrar configuración">✕</button>
+      </div>
+
+      <p class="modal-desc">
+        Introduce la dirección del túnel activo de tu portátil. Se guarda solo en este navegador.
+      </p>
+
+      <form id="settings-form" class="settings-form" novalidate>
+        <label class="field-label" for="api-url-input">URL del servidor</label>
+        <input
+          id="api-url-input"
+          class="field-input"
+          type="url"
+          inputmode="url"
+          autocomplete="off"
+          placeholder="https://tu-tunel.ejemplo"
+          required
+        >
+
+        <label class="field-label" for="api-token-input">Token opcional (si el servidor lo exige)</label>
+        <input
+          id="api-token-input"
+          class="field-input"
+          type="password"
+          autocomplete="off"
+          placeholder="Opcional — solo se guarda en esta pestaña"
+        >
+
+        <p id="settings-error" class="settings-error" hidden></p>
+
+        <div class="modal-actions">
+          <button id="clear-settings-btn" class="secondary-btn" type="button">Borrar datos</button>
+          <button id="save-settings-btn" class="primary-btn" type="submit">Guardar y conectar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</body>
+</html>
